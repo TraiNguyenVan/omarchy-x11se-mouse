@@ -12,7 +12,16 @@ Item {
     property var hostWidget: null
     property bool presetsRequested: false
 
-    onHostWidgetChanged: if (hostWidget && hostWidget.panelOpen) refreshOnOpen()
+    onHostWidgetChanged: {
+        Qt.callLater(root.syncPopupOpen)
+        if (hostWidget && hostWidget.panelOpen) refreshOnOpen()
+    }
+
+    // KeyboardPanel coordinates with the bar on open; update it outside the
+    // host's panelOpen notification so the coordinator can't re-enter it.
+    function syncPopupOpen() {
+        popup.open = !!(hostWidget && hostWidget.panelOpen)
+    }
     property string actionMessage: ""
     property string pendingAction: ""
     property string pendingValue: ""
@@ -290,9 +299,9 @@ Item {
     KeyboardPanel {
         id: popup
         anchorItem: root.anchorItem
-        owner: root
+        // Use the same owner that Omacale's bar slot tracks.
+        owner: root.hostWidget
         bar: root.bar
-        open: hostWidget ? hostWidget.panelOpen : false
         contentWidth: fittedContentWidth(Style.space(712.5))
         contentHeight: footerLine.y + Style.space(28.5) + verticalContentInset
 
@@ -813,7 +822,10 @@ Item {
 
     Connections {
         target: root.hostWidget
-        function onPanelOpenChanged() { if (root.hostWidget.panelOpen) root.refreshOnOpen() }
+        function onPanelOpenChanged() {
+            Qt.callLater(root.syncPopupOpen)
+            if (root.hostWidget.panelOpen) root.refreshOnOpen()
+        }
         function onDpiChanged() {
             if (!commandProcess.running)
                 root.dpiDraft = root.hostWidget && root.hostWidget.dpi > 0 ? root.hostWidget.dpi : -1
