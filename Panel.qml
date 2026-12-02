@@ -286,7 +286,8 @@ Item {
         }
     }
 
-    PopupCard {
+    // KeyboardPanel exposes cardOrigin so Omacale can style and position the outer card.
+    KeyboardPanel {
         id: popup
         anchorItem: root.anchorItem
         owner: root
@@ -352,7 +353,7 @@ Item {
             id: content
             x: visual.width + Style.space(19.0)
             y: 0
-            width: popup.contentWidth - popup.padding * 2 - x
+            width: Math.max(0, parent.width - x)
             spacing: Style.space(13.5)
 
             Item {
