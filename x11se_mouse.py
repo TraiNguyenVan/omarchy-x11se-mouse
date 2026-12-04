@@ -63,7 +63,7 @@ class MouseError(RuntimeError):
 
 @contextlib.contextmanager
 def protocol_lock():
-    """Serialize receiver transactions across the bar watcher and CLI calls."""
+    """Serialize receiver transactions across CLI processes."""
     runtime_dir = f"/run/user/{os.getuid()}"
     if not os.path.isdir(runtime_dir):
         runtime_dir = "/tmp"
@@ -101,8 +101,7 @@ def find_hidraw() -> str | None:
 
 
 def is_wired(path: str) -> bool:
-    wired = hid_discovery.find_hidraw((X11SE_WIRED,), [])
-    return bool(wired and os.path.realpath(path) == os.path.realpath(wired[1]))
+    return hid_discovery.usb_model(path, (X11SE_WIRED,)) is X11SE_WIRED
 
 
 def is_bluetooth(path: str) -> bool:
@@ -117,10 +116,14 @@ def open_device(device: str | None = None) -> tuple[int, str]:
         raise MouseError("X11SE mouse was not found over USB, its 2.4 GHz receiver, or Bluetooth",
                          code="mouse_not_found", operation="open_device",
                          details={"discovery_errors": DISCOVERY_ERRORS[:]})
+    path = os.path.realpath(path)
+    if not hid_discovery.usb_model(path, (X11SE_WIRED, X11SE)):
+        raise MouseError(f"{path} is not an X11SE USB settings interface",
+                         code="unsupported_device", operation="open_device")
     try:
-        return os.open(path, os.O_RDWR | os.O_NONBLOCK), path
+        return os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW), path
     except PermissionError as error:
-        raise MouseError(f"Permission denied opening {path}; check the X11SE hidraw rule",
+        raise MouseError(f"Permission denied opening {path}; check the X11SE udev rule and your session or x11se-mouse group membership",
                          code="permission_denied", operation="open_device",
                          details={"device": path, "errno": error.errno}) from error
     except OSError as error:
@@ -144,7 +147,7 @@ def bluetooth_battery(address: str | None) -> int | None:
         completed = subprocess.run(
             ["bluetoothctl", "info", address],
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=3, check=False,
+            timeout=3, check=False, env={**os.environ, "LC_ALL": "C"},
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -178,109 +181,103 @@ def bluetooth_settings_error() -> MouseError:
     return bluetooth_polling_unsupported_error()
 
 
+def bluetooth_busctl(*args: str, timeout: float = 3.0) -> str:
+    return subprocess.run(
+        ["busctl", "--system", *args], capture_output=True, text=True,
+        check=True, timeout=timeout,
+    ).stdout.strip()
+
+
 def bluetooth_gatt_paths(address: str) -> tuple[str, str] | None:
-    dev_str = "dev_" + address.upper().replace(":", "_")
-    try:
-        proc = subprocess.run(["busctl", "tree", "org.bluez"], capture_output=True, text=True, check=False)
-        tree = proc.stdout
-    except OSError:
-        return None
-    char_paths = [
-        line.strip().split()[-1]
-        for line in tree.splitlines()
-        if dev_str in line and "/char" in line and "/desc" not in line
-    ]
-    fee3 = None
-    fee4 = None
-    for cp in char_paths:
-        try:
-            res = subprocess.run(
-                ["busctl", "get-property", "org.bluez", cp, "org.bluez.GattCharacteristic1", "UUID"],
-                capture_output=True, text=True, check=False
-            )
-            val = res.stdout.lower()
-            if "fee3" in val:
-                fee3 = cp
-            elif "fee4" in val:
-                fee4 = cp
-        except OSError:
+    dev_name = "dev_" + address.upper().replace(":", "_")
+    uuid_suffix = "-0000-1000-8000-00805f9b34fb"
+    objects = bluetooth_busctl("--list", "tree", "org.bluez").splitlines()
+    for service in objects:
+        if not re.fullmatch(rf"/org/bluez/hci[0-9]+/{re.escape(dev_name)}/service[0-9a-f]+", service):
             continue
-    if fee3 and fee4:
-        return fee3, fee4
+        uuid = bluetooth_busctl("get-property", "org.bluez", service, "org.bluez.GattService1", "UUID")
+        if uuid != f's "0000fee0{uuid_suffix}"':
+            continue
+        characteristics = {}
+        for path in objects:
+            if not re.fullmatch(rf"{re.escape(service)}/char[0-9a-f]+", path):
+                continue
+            uuid = bluetooth_busctl("get-property", "org.bluez", path, "org.bluez.GattCharacteristic1", "UUID")
+            characteristics[uuid] = path
+        fee3 = characteristics.get(f's "0000fee3{uuid_suffix}"')
+        fee4 = characteristics.get(f's "0000fee4{uuid_suffix}"')
+        if fee3 and fee4:
+            return fee3, fee4
     return None
 
 
+def bluetoothctl_output(fd: int, timeout: float):
+    """Read bounded output from the BlueZ interactive client."""
+    deadline = time.monotonic() + timeout
+    pending = b""
+    while (remaining := deadline - time.monotonic()) > 0:
+        if not select.select([fd], [], [], remaining)[0]:
+            break
+        data = os.read(fd, 4096)
+        if not data:
+            break
+        lines = (pending + data).split(b"\n")
+        pending = lines.pop()[-4096:]
+        for line in lines:
+            visible = line.rstrip(b"\r").rsplit(b"\r", 1)[-1]
+            yield re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", visible).strip()
+
+
 def bluetooth_gatt_write_and_verify(address: str, payload: bytes | bytearray, expected_report_id: int, timeout: float = 3.0) -> bool:
-    paths = bluetooth_gatt_paths(address)
-    if not paths:
-        raise MouseError("Bluetooth GATT service FEE0 characteristics not found", code="bluetooth_gatt_unavailable")
-    fee3_path, fee4_path = paths
-
     try:
-        mon = subprocess.Popen([
-            "dbus-monitor", "--system",
-            f"type='signal',interface='org.freedesktop.DBus.Properties',path='{fee4_path}'"
-        ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    except OSError as error:
-        raise MouseError(f"Failed to start dbus-monitor: {error}", code="bluetooth_monitor_failed") from error
-
-    try:
-        time.sleep(0.15)
-        try:
-            ctl = subprocess.Popen(["bluetoothctl"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        except OSError as error:
-            raise MouseError(f"Failed to start bluetoothctl: {error}", code="bluetoothctl_failed") from error
-
-        hex_bytes = " ".join(f"0x{b:02x}" for b in payload)
-        script = (
-            "menu gatt\n"
-            f"select-attribute {fee4_path}\n"
-            "notify on\n"
-            f"select-attribute {fee3_path}\n"
-            f'write "{hex_bytes}" 0 request\n'
-        )
-        ctl.stdin.write(script)
-        ctl.stdin.flush()
-
-        start = time.time()
-        buf = ""
-        ack_seen = False
-
-        fl = fcntl.fcntl(mon.stdout.fileno(), fcntl.F_GETFL)
-        fcntl.fcntl(mon.stdout.fileno(), fcntl.F_SETFL, fl | os.O_NONBLOCK)
-
-        expected_ack_pat = re.compile(rf"(?:07|55)\s+50\s+00\s+{expected_report_id:02x}")
-
-        while time.time() - start < timeout:
+        paths = bluetooth_gatt_paths(address)
+        if not paths:
+            raise MouseError("Bluetooth GATT service FEE0 characteristics not found", code="bluetooth_gatt_unavailable")
+        fee3, fee4 = paths
+        # Keep FEE4 selected so BlueZ prints its Value changes. Write FEE3 using
+        # a separate client, without privileged system bus monitoring.
+        with subprocess.Popen(
+            ["stdbuf", "-oL", "bluetoothctl"], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+            env={**os.environ, "LC_ALL": "C", "TERM": "dumb", "INPUTRC": "/dev/null"},
+        ) as ctl:
             try:
-                chunk = mon.stdout.read()
-                if chunk:
-                    buf += chunk
-                    if expected_ack_pat.search(buf):
-                        ack_seen = True
+                ctl.stdin.write(f"menu gatt\nselect-attribute {fee4}\nnotify on\n".encode("ascii"))
+                fd = ctl.stdout.fileno()
+                for line in bluetoothctl_output(fd, timeout):
+                    if line.endswith(b"Notify started"):
                         break
-            except (BlockingIOError, IOError):
-                pass
-            time.sleep(0.05)
+                else:
+                    raise MouseError("Could not subscribe to Bluetooth FEE4 notifications",
+                                     code="bluetooth_notify_failed")
 
-        try:
-            ctl.stdin.write("notify off\nexit\n")
-            ctl.stdin.flush()
-            ctl.communicate(timeout=0.5)
-        except Exception:
-            ctl.kill()
+                args = [str(byte) for byte in payload]
+                bluetooth_busctl(
+                    "call", "org.bluez", fee3, "org.bluez.GattCharacteristic1", "WriteValue",
+                    "aya{sv}", str(len(args)), *args, "1", "type", "s", "request", timeout=timeout,
+                )
 
-        if not ack_seen:
-            raise MouseError(f"Bluetooth setting write for report 0x{expected_report_id:02x} could not be confirmed by readback ACK",
-                             code="bluetooth_write_unverified", operation="bluetooth_gatt_write",
-                             details={"report_id": f"0x{expected_report_id:02x}"})
-        return True
-    finally:
-        mon.terminate()
-        try:
-            mon.communicate(timeout=0.5)
-        except Exception:
-            mon.kill()
+                header = f"Attribute {fee4} Value:".encode("ascii")
+                ack = re.compile(rb"^(?:07|55)\s+50\s+00\s+" + f"{expected_report_id:02x}".encode() + rb"\b")
+                value_follows = False
+                for line in bluetoothctl_output(fd, timeout):
+                    if value_follows and ack.match(line):
+                        return True
+                    value_follows = line.endswith(header)
+            finally:
+                if ctl.poll() is None:
+                    ctl.terminate()
+                    try:
+                        ctl.wait(timeout=0.5)
+                    except subprocess.TimeoutExpired:
+                        ctl.kill()
+    except (OSError, subprocess.SubprocessError) as error:
+        raise MouseError(f"BlueZ GATT command failed: {error}", code="bluetooth_gatt_failed",
+                         operation="bluetooth_gatt_write") from error
+
+    raise MouseError(f"Bluetooth setting write for report 0x{expected_report_id:02x} could not be confirmed by readback ACK",
+                     code="bluetooth_write_unverified", operation="bluetooth_gatt_write",
+                     details={"report_id": f"0x{expected_report_id:02x}"})
 
 
 def bluetooth_build_dpi_report(value: int, cached: dict | None = None) -> tuple[bytearray, int, list[int]]:

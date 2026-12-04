@@ -13,8 +13,8 @@ import time
 import traceback
 from pathlib import Path
 
-PLUGIN_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PLUGIN_DIR))
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_DIR))
 
 import x11se_mouse as mouse
 from model_catalog import X11SE, X11SE_BLUETOOTH, X11SE_WIRED
@@ -96,7 +96,7 @@ def status_once(device: str | None) -> dict:
 
 def cache_path() -> Path:
     state_home = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    return state_home / "omarchy" / "x11se-mouse" / "status.json"
+    return state_home / "x11se-mouse" / "status.json"
 
 
 @contextlib.contextmanager
@@ -194,7 +194,7 @@ def save_cached_status(status: dict) -> None:
 
 def presets_path() -> Path:
     config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return config_home / "omarchy" / "x11se-presets.json"
+    return config_home / "x11se-mouse" / "presets.json"
 
 
 def valid_presets(values) -> bool:

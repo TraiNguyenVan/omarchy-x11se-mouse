@@ -97,7 +97,7 @@ class ProtocolTests(unittest.TestCase):
 
     def test_private_cache_round_trip_and_permissions(self):
         with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
-            cache = Path(directory) / "omarchy" / "x11se-mouse" / "status.json"
+            cache = Path(directory) / "x11se-mouse" / "status.json"
             with patch.object(cli, "cache_path", return_value=cache):
                 cli.save_cached_status({"battery": 55})
                 self.assertEqual(cli.load_cached_status(), {"battery": 55})
@@ -222,7 +222,7 @@ class ProtocolTests(unittest.TestCase):
 
     def test_presets_existing_file_round_trip(self):
         with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
-            path = Path(directory) / "omarchy" / "x11se-presets.json"
+            path = Path(directory) / "x11se-mouse" / "presets.json"
             path.parent.mkdir()
             values = X11SE["defaultPresets"]
             path.write_text(json.dumps(values))
@@ -337,7 +337,7 @@ class ProtocolTests(unittest.TestCase):
                 self.assertEqual(mouse.decode_dpi_value(*encoded), dpi)
         self.assertEqual(mouse.COMMON_DPI_PRESETS, (400, 800, 1600, 2400, 3200, 5000, 22000))
 
-    def test_capabilities_cli_matches_protocol_and_assets(self):
+    def test_capabilities_cli_matches_protocol(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output), patch.object(mouse, "open_device", side_effect=AssertionError("unexpected HID access")):
             self.assertEqual(cli.main(["capabilities"]), 0)
@@ -345,8 +345,6 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(model, X11SE)
         self.assertEqual(tuple(model["defaultPresets"]), mouse.COMMON_DPI_PRESETS)
         self.assertEqual(model["pollingRates"], sorted(mouse.POLLING_CODES))
-        for appearance in model["appearances"]:
-            self.assertTrue((Path(__file__).resolve().parents[1] / appearance["asset"]).is_file())
 
     def test_discovery_matches_only_registered_identity_and_interface(self):
         path = "/sys/class/hidraw/hidraw9"
@@ -367,7 +365,44 @@ class ProtocolTests(unittest.TestCase):
             return (X11SE_WIRED, "/dev/hidraw8") if models == (X11SE_WIRED,) else None
         with patch.object(hid_discovery, "find_hidraw", side_effect=discovery):
             self.assertEqual(mouse.find_hidraw(), "/dev/hidraw8")
+
+    def test_explicit_hidraw_device_requires_matching_usb_interface(self):
+        with patch.object(hid_discovery, "_read_uevent", return_value=("0003:00001D57:00002125", "")), \
+             patch.object(hid_discovery, "_usb_interface", return_value="02") as interface, \
+             patch.object(mouse.os, "open", return_value=42) as open_node:
             self.assertTrue(mouse.is_wired("/dev/hidraw8"))
+            self.assertEqual(mouse.open_device("/dev/hidraw8"), (42, "/dev/hidraw8"))
+            open_node.reset_mock()
+            interface.return_value = "01"
+            with self.assertRaises(mouse.MouseError) as error:
+                mouse.open_device("/dev/hidraw8")
+            self.assertEqual(error.exception.code, "unsupported_device")
+            open_node.assert_not_called()
+
+    def test_bluetooth_write_requires_ack_from_selected_characteristic(self):
+        fee3 = "/org/bluez/hci0/dev_78_87_12_EF_F5_05/service0001/char0002"
+        fee4 = "/org/bluez/hci0/dev_78_87_12_EF_F5_05/service0001/char0004"
+        header = f"[CHG] Attribute {fee4} Value:".encode()
+        for ack_lines, verified in (
+            ([b"[CHG] Other attribute Value:", b"07 50 00 04"], False),
+            ([header, b"07 50 00 05"], False),
+            ([header, b"07 50 00 04"], True),
+        ):
+            with self.subTest(ack=ack_lines), \
+                 patch.object(mouse, "bluetooth_gatt_paths", return_value=(fee3, fee4)), \
+                 patch.object(mouse.subprocess, "Popen"), \
+                 patch.object(mouse, "bluetoothctl_output", side_effect=[iter([b"Notify started"]), iter(ack_lines)]), \
+                 patch.object(mouse, "bluetooth_busctl") as busctl:
+                if verified:
+                    self.assertTrue(mouse.bluetooth_gatt_write_and_verify("78:87:12:ef:f5:05", b"\x04", 4))
+                else:
+                    with self.assertRaises(mouse.MouseError) as error:
+                        mouse.bluetooth_gatt_write_and_verify("78:87:12:ef:f5:05", b"\x04", 4)
+                    self.assertEqual(error.exception.code, "bluetooth_write_unverified")
+                busctl.assert_called_once_with(
+                    "call", "org.bluez", fee3, "org.bluez.GattCharacteristic1", "WriteValue",
+                    "aya{sv}", "1", "4", "1", "type", "s", "request", timeout=3.0,
+                )
 
     def test_discovery_falls_back_to_receiver_after_wired_removal(self):
         def discovery(models, errors):

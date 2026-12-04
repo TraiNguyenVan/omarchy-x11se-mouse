@@ -1,4 +1,4 @@
-"""Verified model identity and UI capabilities; no HID access occurs here."""
+"""Verified model identity and CLI capabilities; no HID access occurs here."""
 
 # Identity observed on the directly connected X11SE; its protocol is unverified.
 X11SE_WIRED = {
@@ -27,12 +27,4 @@ X11SE = {
     "pollingRates": [125, 250, 500, 1000],
     "maxReportedDpi": 26000,
     "stageCount": 8,
-    "appearances": [
-        {"name": "white", "color": "#f4f3ee", "asset": "assets/mice/white.png"},
-        {"name": "white-line", "color": "#c7c7c2", "asset": "assets/mice/white-line.png"},
-        {"name": "black", "color": "#202127", "asset": "assets/mice/black.png"},
-        {"name": "black-line", "color": "#55565e", "asset": "assets/mice/black-line.png"},
-        {"name": "red", "color": "#d63b39", "asset": "assets/mice/red.png"},
-        {"name": "berry-red", "color": "#9d344e", "asset": "assets/mice/berry-red.png"},
-    ],
 }

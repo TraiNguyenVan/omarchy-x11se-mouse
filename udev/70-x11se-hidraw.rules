@@ -1,3 +1,5 @@
-# Grant the active desktop session access to X11SE settings reports.
-KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1d57", ATTRS{idProduct}=="fa60", ENV{ID_USB_INTERFACE_NUM}=="02", MODE="0660", TAG+="uaccess"
-KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1d57", ATTRS{idProduct}=="2125", ENV{ID_USB_INTERFACE_NUM}=="02", MODE="0660", TAG+="uaccess"
+# Import the USB interface number on the hidraw event itself.
+ACTION!="remove", SUBSYSTEM=="hidraw", KERNEL=="hidraw*", SUBSYSTEMS=="usb", IMPORT{builtin}="usb_id"
+
+# Grant access to the settings interface through logind or the dedicated group.
+ACTION!="remove", SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="1d57", ATTRS{idProduct}=="fa60|2125", ENV{ID_USB_INTERFACE_NUM}=="02", GROUP="x11se-mouse", MODE="0660", TAG+="uaccess"

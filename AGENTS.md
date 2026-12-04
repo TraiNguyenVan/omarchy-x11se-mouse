@@ -1,8 +1,8 @@
-# AI Agent Instructions for Omarchy X11SE Mouse
+# AI Agent Instructions for X11SE Mouse CLI
 
-Guidance, safety rules, and protocol invariants for AI coding agents working on `trai.x11se-mouse`. Edit this file but never bloat it; keep under 100 lines.
+Guidance, safety rules, and protocol invariants for AI coding agents working on `x11se-mouse`. Edit this file but never bloat it; keep under 100 lines.
 
-Purpose: Omarchy bar widget and standalone CLI driver for the Attack Shark X11SE mouse. Raw HID over 2.4 GHz receiver or USB cable; Bluetooth battery status via BlueZ and GATT settings writes (DPI/lighting) with FEE4 notification readback.
+Purpose: Standalone CLI driver for the Attack Shark X11SE mouse. Raw HID over 2.4 GHz receiver or USB cable; Bluetooth battery status via BlueZ and GATT settings writes (DPI/lighting) with FEE4 notification readback.
 
 ## Hardware Safety Guardrails
 
@@ -24,7 +24,7 @@ Purpose: Omarchy bar widget and standalone CLI driver for the Attack Shark X11SE
 Run the device-free unit test suite (must pass 100%, 0 failures):
 
 ```sh
-python -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -v
 ./bin/x11se-mouse devices      # device detection, no HID commands
 ./bin/x11se-mouse capabilities   # capabilities descriptor, no hardware access
 ```

@@ -26,6 +26,24 @@ def _usb_interface(sys_path):
         return stream.read().strip().lower().zfill(2)
 
 
+def _matches_usb(sys_path, identity, usb):
+    return (identity == f"{USB_BUS}:{usb['vendor']}:{usb['product']}"
+            and _usb_interface(sys_path) == usb["interface"].lower().zfill(2))
+
+
+def usb_model(device, models):
+    """Validate an explicitly selected hidraw node against its sysfs identity."""
+    path = os.path.realpath(device)
+    if not re.fullmatch(r"/dev/hidraw[0-9]+", path):
+        return None
+    sys_path = os.path.join("/sys/class/hidraw", os.path.basename(path))
+    try:
+        identity, _ = _read_uevent(sys_path)
+        return next((model for model in models if _matches_usb(sys_path, identity, model["usb"])), None)
+    except (OSError, UnicodeError):
+        return None
+
+
 def find_hidraw(models, errors):
     errors.clear()
     for sys_path in sorted(glob.glob('/sys/class/hidraw/hidraw*')):
@@ -38,11 +56,9 @@ def find_hidraw(models, errors):
             for model in models:
                 usb = model.get("usb")
                 if usb:
-                    if identity != f"{USB_BUS}:{usb['vendor']}:{usb['product']}":
-                        continue
-                    if _usb_interface(sys_path) != usb["interface"].lower().zfill(2):
-                        continue
-                    return model, device_path
+                    if _matches_usb(sys_path, identity, usb):
+                        return model, device_path
+                    continue
                 bluetooth = model.get("bluetooth")
                 if bluetooth:
                     # Bluetooth HID has no USB interface number; the advertised

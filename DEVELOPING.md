@@ -53,7 +53,7 @@ When adding support for a new model:
    - Test read and write transactions safely, ensuring settings can be read back and restored.
 
 3. **Code Changes**:
-   - Register the identity in `model_catalog.py` with its verified capabilities and asset mappings.
+   - Register the identity in `model_catalog.py` with its verified capabilities.
    - Route discovery in `hid_discovery.py` to the appropriate model handler.
    - Implement or adapt protocol logic in `x11se_mouse.py` (or a dedicated protocol module).
    - Ensure transactions remain serialized and verified via readback.
@@ -62,5 +62,5 @@ When adding support for a new model:
    - Add unit tests with recorded or mocked packets under `tests/`.
    - Run the test suite:
      ```sh
-     python -m unittest discover -s tests -v
+     python3 -m unittest discover -s tests -v
      ```
